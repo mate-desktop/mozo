@@ -19,6 +19,7 @@
 
 import codecs
 import os
+import tempfile
 import xml.dom.minidom
 import xml.parsers.expat
 import locale
@@ -74,15 +75,40 @@ class MenuEditor(object):
         util.removeWhitespaceNodes(self.settings.dom)
         self.save(True)
 
+    def _load_tree(self, tree):
+        try:
+            if tree.load_sync():
+                return
+        except GLib.Error as err:
+            basename = tree.props.menu_basename
+            user_path = os.path.join(util.getUserMenuPath(), basename)
+            if err.domain != GLib.quark_to_string(GLib.markup_error_quark()) or not os.path.isfile(user_path):
+                raise
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=basename + '.',
+                dir=os.path.dirname(user_path),
+            )
+            os.close(fd)
+            os.replace(user_path, tmp_path)
+            try:
+                fallback = MateMenu.Tree.new(basename, MateMenu.TreeFlags.NONE)
+                if fallback.load_sync():
+                    with codecs.open(user_path, 'w', 'utf-8') as f:
+                        f.write(util.getUserMenuXml(fallback))
+                    if tree.load_sync():
+                        os.unlink(tmp_path)
+                        return
+            except Exception:
+                os.replace(tmp_path, user_path)
+                raise
+            os.replace(tmp_path, user_path)
+        raise ValueError("can not load menu tree %r" % (tree.props.menu_basename,))
+
     def load(self):
-        if not self.applications.tree.load_sync():
-            raise ValueError("can not load menu tree %r" % (self.applications.tree.props.menu_basename,))
-        if not self.settings.tree.load_sync():
-            raise ValueError("can not load menu tree %r" % (self.settings.tree.props.menu_basename,))
-        if not self.applications.visible_tree.load_sync():
-            raise ValueError("can not load menu tree %r" % (self.applications.visible_tree.props.menu_basename,))
-        if not self.settings.visible_tree.load_sync():
-            raise ValueError("can not load menu tree %r" % (self.settings.visible_tree.props.menu_basename,))
+        self._load_tree(self.applications.tree)
+        self._load_tree(self.settings.tree)
+        self._load_tree(self.applications.visible_tree)
+        self._load_tree(self.settings.visible_tree)
 
     def menuChanged(self, *a):
         self.load()
